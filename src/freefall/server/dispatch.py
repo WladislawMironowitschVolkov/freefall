@@ -12,14 +12,27 @@ from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.events import sync_held
 from ..act.executor import Executor, ExecResult
-from ..brain.loop import STOPPED_BEFORE_SEND, Brain
+from ..brain.loop import STOPPED_BEFORE_SEND, TEXT_ROLES, Brain
 from ..clock import ActionTiming
-from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
+from ..commands import (
+    COORD_VERBS,
+    ELEMENT_REF_VERBS,
+    ELEMENT_VERBS,
+    GUIDE_VERBS,
+    MUTATING,
+    Command,
+    Rejected,
+    describe_command,
+    element_describe,
+    parse_line,
+    quote,
+)
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
 from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
 from ..tasks.routines import Recording
+from .shown import centre, relocate
 
 
 def target(cmd, frame):
@@ -178,6 +191,8 @@ class WireGate(SafetyGate):
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
+        if aimed := cmd.args.get("aimed"):  # a click standing for an agent's `press #N`
+            what = f"{cmd.as_written} ({element_describe(aimed)})"
         # Credentials, a signature, a payment or a second send: say which, it
         # asks even with confirmations off.
         if verdict.force and verdict.reason != target:
@@ -425,6 +440,7 @@ class SessionBrain(Brain):
     recording: Recording | None = None
     _recoveries = 0
     stops_on_refused_line = False  # _dispatch below stops or recovers on each line
+    _aimed: dict | None = None  # the element an agent's `#N` line resolved to (`_aim`)
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -663,16 +679,53 @@ class SessionBrain(Brain):
         await self.report_updates()
         return result
 
-    async def raw(self, lines):
+    def _hit(self, x, y):
+        # A `#N` line names its element: the gate judges that one, not a
+        # smaller label or icon inside it.
+        if self._aimed is not None and (x, y) == centre(self._aimed):
+            return self._aimed
+        return super()._hit(x, y)
+
+    async def _aim(self, cmd, shown):
+        """An agent's `#N` line on the whole screen, as the pixel lines that do
+        it: the element is read again first (shown.py). Returns the lines and
+        the frame they were read for."""
+        if cmd.verb != "el_press" and cmd.args["element"]["role"] not in TEXT_ROLES:
+            # Both start with a click, which would press a button.
+            raise ValueError(f"not_a_text_field: {describe_command(cmd)}; use press #N for it")
+        frame = self.ring.newest()
+        now = await self.executor.s.show_elements(frame)
+        el = relocate(shown, cmd.args["el"], now)
+        self.table, self._table_for, self._aimed = now.table, frame.seq, el
+        x, y = centre(el)
+        size = dict(width=frame.width, height=frame.height)
+        steps = [parse_line(f"click {x} {y}", **size)]
+        steps[0].source, steps[0].args["aimed"] = cmd.raw, el
+        if cmd.verb == "el_type":
+            steps[0].source = f"focus #{cmd.args['el']}"
+            steps.append(parse_line("type " + quote(cmd.args["text"]), **size))
+        return steps, frame
+
+    async def raw(self, lines, shown=None):
+        """Run an agent's lines. `shown`: the element list its `#N` ids are
+        from (freefall_observe); None: the client's newest table."""
         frame = self.ring.newest()
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
         # The table read for this frame, as a planner turn waits for it
         # (BrainLoop._turn): the client sends it just after the frame.
         table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
-        commands = [parse_line(line, width=frame.width, height=frame.height, elements=table) for line in lines]
-        if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
-            raise ValueError("invalid command batch")
+        listed = shown.table if shown else table
+        commands = [parse_line(line, width=frame.width, height=frame.height, elements=listed) for line in lines]
+        for i, (c, line) in enumerate(zip(commands, lines), 1):
+            if isinstance(c, Rejected) and listed is None and c.reason.startswith("no element table"):
+                raise ValueError(f"line {i} needs elements_table, the id freefall_observe returned. Nothing ran")
+            if isinstance(c, Rejected):
+                raise ValueError(f"invalid command batch: line {i}: {c.reason}. Nothing ran")
+            if not isinstance(c, Command) or "\n" in line or "\r" in line:
+                raise ValueError(f"invalid command batch: line {i} is not one command. Nothing ran")
+            if shown and not shown.native and c.verb in ELEMENT_REF_VERBS - ELEMENT_VERBS:
+                raise ValueError(f"invalid command batch: line {i}: draw with coordinates here, not #N. Nothing ran")
         self.task = "Direct commands"
         # The gate names what a pixel click lands on from this table (a
         # password field, a Pay button), as in a model turn.
@@ -693,10 +746,25 @@ class SessionBrain(Brain):
                         newest = self.ring.newest() or frame
                         self.table = await self.elements.wait_for(newest.seq, frame.width, frame.height)
                         self._table_for = newest.seq
-                    t = self.clock.now()
-                    await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame)
-                    last = self.timings[-1].extra
-                    if self.interrupted.is_set() or last["verdict"] == "deny" and not last.get("soft"):
+                    steps, seen = [cmd], frame
+                    if shown and not shown.native and cmd.verb in ELEMENT_VERBS:
+                        try:
+                            steps, seen = await self._aim(cmd, shown)
+                        except ValueError as exc:
+                            self.confirmed.append(f"{cmd.as_written} (error: {exc})")
+                            break
+                    try:
+                        for step in steps:
+                            t = self.clock.now()
+                            await self._dispatch(step, ActionTiming(1, i, step.raw, seen.t, t, t, t, t), seen)
+                            last = self.timings[-1].extra
+                            if stop := self.interrupted.is_set() or last["verdict"] == "deny" and not last.get("soft"):
+                                break
+                    finally:
+                        if steps[0] is not cmd:
+                            # Read for this line only: the next one may land elsewhere.
+                            self.table = self._aimed = None
+                    if stop:
                         break
             finally:
                 # MCP act, Live act and Insert end here, and the caller then goes

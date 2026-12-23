@@ -46,9 +46,73 @@ public enum AXSearch {
         role == "AXTextField" && subrole == "AXSearchField" ? "AXSearchField" : role
     }
 
-    public static func elements(of a: NSRunningApplication?, mapping: Mapping?, limit: Int = 300, maxNodes: Int = 4000) -> (String?, [AXElementInfo]) {
-        let (name, found) = collect(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes)
+    /// `onTopOnly`: leave out what sits behind another window, since a click
+    /// at its place would land on that window (whole-screen sessions, where
+    /// input goes to whatever is on top).
+    public static func elements(of a: NSRunningApplication?, mapping: Mapping?, limit: Int = 300, maxNodes: Int = 4000,
+                                onTopOnly: Bool = false) -> (String?, [AXElementInfo]) {
+        var (name, found) = collect(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes)
+        if onTopOnly, let a, let m = mapping {
+            let stack = onScreenWindows()
+            let own = AXNode.application(pid: a.processIdentifier).allWindows.compactMap { w in w.frame.map { (w, $0) } }
+            found = found.filter { node, info in
+                let c = m.toGlobal(Double(info.x + info.w / 2), Double(info.y + info.h / 2))
+                return !isCovered(CGPoint(x: c.x, y: c.y), pid: a.processIdentifier, stack: stack, appWindows: own.map(\.1)) {
+                    guard let w = node.node(kAXWindowAttribute) else { return nil }
+                    return own.firstIndex { CFEqual($0.0.element, w.element) }
+                }
+            }
+        }
         return (name, found.map(\.1))
+    }
+
+    struct OnScreenWindow: Equatable {
+        var pid: pid_t
+        var rect: CGRect
+    }
+
+    /// Every window a click can land on, front to back, all layers. Not
+    /// Freefall's own (its overlay lets clicks through) and not invisible ones.
+    static func onScreenWindows() -> [OnScreenWindow] {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+        return onScreenWindows(list ?? [], own: ProcessInfo.processInfo.processIdentifier)
+    }
+
+    static func onScreenWindows(_ list: [[String: Any]], own: pid_t) -> [OnScreenWindow] {
+        list.compactMap { w in
+            guard let pid = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value, pid != own,
+                  ((w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1) > 0,
+                  let b = w[kCGWindowBounds as String] as? NSDictionary,
+                  let r = CGRect(dictionaryRepresentation: b as CFDictionary), !r.isEmpty
+            else { return nil }
+            return OnScreenWindow(pid: pid, rect: r)
+        }
+    }
+
+    /// Is the element at `p` behind another window? Yes when the window on
+    /// top there is another app's, or another window of the same app than the
+    /// one the element is in. A menu, popover or sheet on top is not in
+    /// `appWindows` and does not count: its elements share the parent's window.
+    /// `windowIndex` (the element's window in `appWindows`) costs an AX call,
+    /// so it is asked only when the app has several windows.
+    static func isCovered(_ p: CGPoint, pid: pid_t, stack: [OnScreenWindow], appWindows: [CGRect], windowIndex: () -> Int?) -> Bool {
+        guard let top = stack.first(where: { $0.rect.contains(p) }) else { return false }
+        guard top.pid == pid else { return true }
+        guard appWindows.filter({ $0.contains(p) }).count > 1 else { return false }
+        func same(_ a: CGRect) -> Bool {
+            abs(a.minX - top.rect.minX) <= 2 && abs(a.minY - top.rect.minY) <= 2
+                && abs(a.width - top.rect.width) <= 2 && abs(a.height - top.rect.height) <= 2
+        }
+        guard appWindows.contains(where: same), let i = windowIndex() else { return false }
+        return !same(appWindows[i])
+    }
+
+    /// A password manager, or System Settings on its Passwords pane
+    /// (PasswordManagers): black in every frame, so never listed.
+    static func isPasswordManager(_ a: NSRunningApplication?) -> Bool {
+        guard let a else { return false }
+        let titles = AXNode.application(pid: a.processIdentifier).allWindows.map(\.title)
+        return ([nil] + titles).contains { PasswordManagers.matches(bundleID: a.bundleIdentifier, appName: a.localizedName, title: $0) }
     }
 
     /// The walk behind `elements` and the element table (`ElementReader`):

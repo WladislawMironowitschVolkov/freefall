@@ -372,14 +372,22 @@ Tools:
 
 | Tool | What it does |
 |---|---|
-| `freefall_observe` | Latest screen frame plus label, mode and tasks |
+| `freefall_observe` | Latest screen frame plus label, mode and tasks, and a numbered list of the front app's buttons, fields and links |
 | `freefall_run_task` | Start a task (`text`, `mode`, optional `provider` and `decider`); returns a task id |
 | `freefall_task_status`, `freefall_tasks` | Follow one task or list them |
-| `freefall_act` | Send command lines, validated and passed through the safety gate |
+| `freefall_act` | Send command lines, validated and passed through the safety gate; with `elements_table`, act on listed elements by number |
 | `freefall_decide` | Ask the decision model typed questions about the current frame |
 | `freefall_point` | Hand one mouse step (`Click the "Apply" button`) to the optional pointer lane |
 | `freefall_stop` | Stop the planner and cancel pending commands |
 | `freefall_set_mode` | Switch between `dry-run`, `background`, `drive` and `guide` while idle |
+
+**Acting by number.** `freefall_observe` returns lines such as `#12 button "Send" @812,640` and the id of that list. Send the id back with the line:
+
+```json
+{ "lines": ["press #12"], "elements_table": "a1b2c3d4e" }
+```
+
+`type #7 "text"` and `focus #7` work the same way on text fields. Freefall reads the element again before it acts. `stale_target` means the screen changed: observe again. The list covers the app in front and leaves out password managers and anything behind another window. Named buttons go through the same confirmations as everything else (Settings > Safety).
 
 Run `freefall serve` with the app connected and the MCP server drives the app through the same brain. With no app connected, it captures the screen itself and runs in dry-run only.
 

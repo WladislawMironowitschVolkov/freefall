@@ -652,10 +652,15 @@ public final class ClientSession {
         let target = config.targetApp ?? q.app
         let bound = config.isPrivate ? capturer?.bound : nil
         let mapping = latest
+        let hideVaults = config.capture.hidePasswordManagers
+        let wholeScreen = config.targetApp == nil
         let t0 = Date()
         axWork.async { [weak self] in
             let app = AXSearch.app(target: target, bound: bound)
-            let (name, els) = AXSearch.elements(of: app, mapping: mapping)
+            // A password manager is black in the frame, so its names and
+            // values are not listed either.
+            let vault = hideVaults && AXSearch.isPasswordManager(app)
+            let (name, els) = AXSearch.elements(of: vault ? nil : app, mapping: mapping, onTopOnly: wholeScreen)
             let wins = AXSearch.windowRects(of: app, mapping: mapping)
             DispatchQueue.main.async {
                 guard let self else { return }

@@ -146,11 +146,11 @@ class ElementTable:
         return "; ".join(parts)
 
 
-def parse_table(data: dict) -> ElementTable:
+def parse_table(data: dict, limit: int = MAX_ELEMENTS) -> ElementTable:
     """Validate an `ax.elements` payload. Raises ValueError when malformed.
 
     Keeps elements whose centre lies inside the frame and caps the table at
-    MAX_ELEMENTS in the client's order (actionable and enabled first).
+    `limit` in the client's order (actionable and enabled first).
     """
     table, seq, frame, els = data.get("table"), data.get("frame_seq"), data.get("frame"), data.get("elements")
     if not (isinstance(table, str) and 0 < len(table) <= 64 and table.isprintable()):
@@ -187,9 +187,9 @@ def parse_table(data: dict) -> ElementTable:
         if e.get("layer") in LAYERS:
             el["layer"] = e["layer"]
         out[n] = el
-        if len(out) >= MAX_ELEMENTS:
+        if len(out) >= limit:
             break
-    capped = len(out) >= MAX_ELEMENTS and len(els) > len(out)
+    capped = len(out) >= limit and len(els) > len(out)
     return ElementTable(table, seq, w, h, out, truncated=data.get("truncated") is True or capped)
 
 

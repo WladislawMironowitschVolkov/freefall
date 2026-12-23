@@ -46,6 +46,7 @@ from ..elements import ElementStore
 from ..types import Frame
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
 from . import routines
+from .shown import Shown, ShownTables, number
 
 HEADER = struct.Struct(">BdI")
 OVERLAY_CHARS = 40  # the app's overlay label (CompanionNotice.limit)
@@ -370,6 +371,7 @@ class Session:
         self.ax_windows = []  # target window rects from the last ax.result, frame px
         self.ax_frame = None  # [w, h] of the frame those rects belong to
         self.elements = ElementStore()  # accessibility element tables (ax.elements)
+        self.shown = ShownTables()  # element lists MCP agents were given (shown.py)
         # Acting modes: earlier tasks and how they ended, oldest first, so
         # "make it bigger" or "go back to the game" means something. Part of
         # the user's Memory: kept only while memory is on (memory.set with
@@ -1555,11 +1557,36 @@ class Session:
                 detail = {"error": "live session closed"} if disconnected else {}
                 await self.emit("live.state", on=False, provider=agent.backend.name, **detail)
 
+    async def ax_reply(self):
+        """The client's raw `ax.result` for one `ax.query`, or None."""
+        key = "ax_" + uuid.uuid4().hex
+        return await self.request(key, "ax.query", 2.0, query_id=key)
+
+    async def show_elements(self, frame):
+        """The element list an MCP agent gets with `frame`, and now, for a
+        `#N` line. Raises ValueError with the reason when there is none."""
+        display = frame.meta.get("display")
+        if self.target_app and not self.local:
+            table = await self.elements.wait_for(frame.seq, frame.width, frame.height)
+            if table is None:
+                raise ValueError(f"no element list from {self.target_app} yet")
+            return Shown(table, self.target_app, display, native=True)
+        if self.local or "ax.query" not in self.capabilities:
+            raise ValueError("no element list: the Freefall app is not connected")
+        reply = await self.ax_reply()
+        if not reply:
+            raise ValueError("the front app did not list its elements in time")
+        app, size = reply.get("app"), reply.get("frame")
+        if not isinstance(app, str) or not app:
+            raise ValueError("the front app does not share its elements (none in front, or a password manager)")
+        if size != [frame.width, frame.height]:
+            raise ValueError("the captured screen changed while the elements were read")
+        return Shown(number("a" + uuid.uuid4().hex[:8], frame.seq, size, reply.get("elements") or []), app, display)
+
     async def ax_query(self):
         """Actionable elements of the session's target app (only that app when
         one is set; the frontmost app only without a target), in frame px."""
-        key = "ax_" + uuid.uuid4().hex
-        reply = await self.request(key, "ax.query", 2.0, query_id=key)
+        reply = await self.ax_reply()
         if not reply:
             return None
         wins = reply.get("windows")
@@ -1753,12 +1780,27 @@ class Session:
                     raise ValueError("no screen frame")
                 await self.fresh()
                 f = self.ring.newest()
+                seen = {}
+                if args.get("elements"):
+                    try:
+                        shown = await self.show_elements(f)
+                    except ValueError as exc:
+                        seen = dict(elements=[], elements_note=str(exc))  # the screenshot still helps
+                    else:
+                        self.shown.put(shown)
+                        t = shown.table
+                        seen = dict(elements_table=t.table, elements_app=shown.app, elements=t.lines())
+                        if t.truncated:
+                            seen["elements_note"] = "this app has more elements than are listed"
                 return dict(
                     jpeg=f.b64(),
                     seq=f.seq,
+                    width=f.width,
+                    height=f.height,
                     label=self.status,
                     mode=self.mode,
                     tasks=await self.call("tasks"),
+                    **seen,
                 )
             case "tasks":
                 return [self.describe_mcp(t) for t in self.tasks.list()]
@@ -1794,10 +1836,11 @@ class Session:
             case "act":
                 self.idle()
                 self.validate_mode(self.mode)
+                shown = self.shown.get(args["table"]) if args.get("table") else None
 
                 async def act():
                     await self.fresh()
-                    return await self.brain().raw(args["lines"])
+                    return await self.brain().raw(args["lines"], shown)
 
                 self.job = asyncio.create_task(act())
                 try:
