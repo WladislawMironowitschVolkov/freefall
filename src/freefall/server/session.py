@@ -1792,6 +1792,10 @@ class Session:
                         seen = dict(elements_table=t.table, elements_app=shown.app, elements=t.lines())
                         if t.truncated:
                             seen["elements_note"] = "this app has more elements than are listed"
+                        elif shown.app == "loginwindow":
+                            seen["elements_note"] = "the screen is locked: nothing works until the user unlocks it"
+                        elif not len(t):
+                            seen["elements_note"] = "this app lists no elements; use coordinates"
                 return dict(
                     jpeg=f.b64(),
                     seq=f.seq,

@@ -144,6 +144,18 @@ def test_no_list_still_gives_the_screenshot_and_says_why():
     play(app, scenario)
 
 
+@pytest.mark.parametrize(("name", "why"), [("Mail", "use coordinates"), ("loginwindow", "screen is locked")])
+def test_an_empty_list_says_why(name, why):
+    app = App()
+    app.name = name
+
+    async def scenario(s):
+        seen = await s.call("observe", elements=True)
+        assert seen["elements"] == [] and why in seen["elements_note"]
+
+    play(app, scenario)
+
+
 def test_a_long_list_is_cut_and_says_so():
     t = number("t", 1, [1000, 1000], [el("AXButton", 1, 3 * i, title=f"b{i}") for i in range(200)])
     assert t.truncated and len(t.lines()) == 150 and len(t) == 200
