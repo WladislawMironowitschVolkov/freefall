@@ -28,19 +28,26 @@ import Testing
         #expect(!covered(CGPoint(x: 350, y: 350), stack: stack, windows: [Self.back], index: 0))
     }
 
-    @Test func aMenuOrPopoverOfTheAppDoesNotHideItsOwnItems() {
-        let menu = CGRect(x: 140, y: 140, width: 40, height: 40)
-        let stack = [Window(pid: 1, rect: menu), Window(pid: 1, rect: Self.front), Window(pid: 1, rect: Self.back)]
+    @Test func aPopoverOfTheAppDoesNotHideItsOwnItems() {
+        let popover = CGRect(x: 140, y: 140, width: 40, height: 40)
+        let stack = [Window(pid: 1, rect: popover), Window(pid: 1, rect: Self.front), Window(pid: 1, rect: Self.back)]
         #expect(!covered(Self.both, stack: stack, index: 0))
     }
 
-    @Test func invisibleAndOwnWindowsAreNotInTheStack() {
-        func row(_ pid: Int32, alpha: Double) -> [String: Any] {
-            [kCGWindowOwnerPID as String: NSNumber(value: pid), kCGWindowAlpha as String: NSNumber(value: alpha),
-             kCGWindowBounds as String: Self.front.dictionaryRepresentation]
+    /// The window list of a real Mac: a notch app (layer 27), the menu bar
+    /// (24) and the Dock (20) sit over the whole screen and let clicks
+    /// through. Counting them hid every element.
+    @Test func theDocksWindowOverTheWholeScreenHidesNothing() {
+        let screen = CGRect(x: 0, y: 0, width: 1280, height: 832)
+        func row(_ pid: Int32, layer: Int, _ r: CGRect) -> [String: Any] {
+            [kCGWindowOwnerPID as String: NSNumber(value: pid), kCGWindowLayer as String: NSNumber(value: layer),
+             kCGWindowBounds as String: r.dictionaryRepresentation]
         }
-        let got = AXSearch.onScreenWindows([row(9, alpha: 1), row(2, alpha: 0), row(1, alpha: 1)], own: 9)
-        #expect(got == [Window(pid: 1, rect: Self.front)])
+        let stack = AXSearch.onScreenWindows(
+            [row(3, layer: 27, screen), row(4, layer: 24, screen), row(5, layer: 20, screen), row(9, layer: 0, screen),
+             row(1, layer: 0, Self.front)], own: 9)
+        #expect(stack == [Window(pid: 1, rect: Self.front)])
+        #expect(!covered(Self.both, stack: stack, windows: [Self.front], index: 0))
     }
 
     @Test func noAppIsNoPasswordManager() {

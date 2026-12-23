@@ -71,8 +71,11 @@ public enum AXSearch {
         var rect: CGRect
     }
 
-    /// Every window a click can land on, front to back, all layers. Not
-    /// Freefall's own (its overlay lets clicks through) and not invisible ones.
+    /// The windows input is aimed at, front to back, by the rule
+    /// `Apps.pidAt` picks a click's app with: normal windows (layer 0), not
+    /// Freefall's own. What floats above counts for neither: the Dock and
+    /// notch apps keep an invisible window over the whole screen that lets
+    /// clicks through, and it would hide every element.
     static func onScreenWindows() -> [OnScreenWindow] {
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
         return onScreenWindows(list ?? [], own: ProcessInfo.processInfo.processIdentifier)
@@ -81,7 +84,7 @@ public enum AXSearch {
     static func onScreenWindows(_ list: [[String: Any]], own: pid_t) -> [OnScreenWindow] {
         list.compactMap { w in
             guard let pid = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value, pid != own,
-                  ((w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1) > 0,
+                  (w[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
                   let b = w[kCGWindowBounds as String] as? NSDictionary,
                   let r = CGRect(dictionaryRepresentation: b as CFDictionary), !r.isEmpty
             else { return nil }
@@ -91,7 +94,7 @@ public enum AXSearch {
 
     /// Is the element at `p` behind another window? Yes when the window on
     /// top there is another app's, or another window of the same app than the
-    /// one the element is in. A menu, popover or sheet on top is not in
+    /// one the element is in. A popover or sheet on top is not in
     /// `appWindows` and does not count: its elements share the parent's window.
     /// `windowIndex` (the element's window in `appWindows`) costs an AX call,
     /// so it is asked only when the app has several windows.
